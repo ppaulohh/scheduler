@@ -262,3 +262,4 @@ should be considered a bug:
 
 The module does not use any deprecated API as of Moodle 3.3.
 # scheduler
+# scheduler
