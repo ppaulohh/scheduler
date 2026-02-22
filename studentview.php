@@ -227,7 +227,7 @@ if (!$canseefull && $bookablecnt == 0) {
     if ($bookablecnt == 0) {
         $msgkey = 'canbooknofurtherappointments';
     } else if ($bookablecnt == 1) {
-        $msgkey = ($scheduler->schedulermode == 'oneonly') ? 'canbooksingleappointment' : 'canbook1appointment';
+        $msgkey = 'canbook1appointment';
     } else if ($bookablecnt > 1) {
         $msgkey = 'canbooknappointments';
     } else {

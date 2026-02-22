@@ -69,34 +69,17 @@ class mod_scheduler_mod_form extends moodleform_mod {
         $mform->addRule('staffrolename', get_string('error'), 'maxlength', 255);
         $mform->addHelpButton('staffrolename', 'staffrolename', 'scheduler');
 
-        $modegroup = array();
-        $modegroup[] = $mform->createElement('static', 'modeintro', '', get_string('modeintro', 'scheduler'));
-
         $maxbookoptions = array();
         $maxbookoptions['0'] = get_string('unlimited', 'scheduler');
         for ($i = 1; $i <= 10; $i++) {
             $maxbookoptions[(string)$i] = $i;
         }
-        $modegroup[] = $mform->createElement('select', 'maxbookings', '', $maxbookoptions);
+        $mform->addElement('select', 'maxbookings', get_string('maxbookingsperyear', 'scheduler'), $maxbookoptions);
         $mform->setDefault('maxbookings', 1);
-
-        $modegroup[] = $mform->createElement('static', 'modeappointments', '', get_string('modeappointments', 'scheduler'));
-
-        $modeoptions['oneonly'] = get_string('modeoneonly', 'scheduler');
-        $modeoptions['onetime'] = get_string('modeoneatatime', 'scheduler');
-        $modegroup[] = $mform->createElement('select', 'schedulermode', '', $modeoptions);
-        $mform->setDefault('schedulermode', 'oneonly');
-
-        $mform->addGroup($modegroup, 'modegrp', get_string('mode', 'scheduler'), ' ', false);
-        $mform->addHelpButton('modegrp', 'appointmentmode', 'scheduler');
 
         $mform->addElement('selectyesno', 'bookingsequential', get_string('bookingsequential', 'scheduler'));
         $mform->addHelpButton('bookingsequential', 'bookingsequential', 'scheduler');
         $mform->setDefault('bookingsequential', 0);
-
-        $mform->addElement('text', 'maxbookingsperyear', get_string('maxbookingsperyear', 'scheduler'), array('size' => '3'));
-        $mform->setType('maxbookingsperyear', PARAM_INT);
-        $mform->setDefault('maxbookingsperyear', 0);
 
         $mform->addElement('text', 'bookinginterval', get_string('bookinginterval', 'scheduler'), array('size' => '3'));
         $mform->setType('bookinginterval', PARAM_INT);
@@ -242,7 +225,7 @@ class mod_scheduler_mod_form extends moodleform_mod {
         global $DB;
 
         $editor = $data->bookinginstructions_editor;
-        if ($editor) {
+        if ($editor && isset($editor['text'])) {
             $data->bookinginstructions = file_save_draft_area_files($editor['itemid'], $context->id,
                                             'mod_scheduler', 'bookinginstructions', 0,
                                             $this->editoroptions, $editor['text']);

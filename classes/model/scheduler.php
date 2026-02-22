@@ -1101,36 +1101,37 @@ class scheduler extends mvc_record_model
     }
 
     /**
-     * Computes how many appointments a student can still book.
+     * Computes how many appointments a student can still book this year.
      *
      * @param int $studentid
-     * @param bool $includechangeable include appointments that are booked but can still be changed?
-     * @return int the number of bookable or changeable appointments, possibly 0; returns -1 if unlimited.
+     * @param bool $includechangeable unused, kept for backward compatibility
+     * @return int the number of bookable appointments, possibly 0; returns -1 if unlimited.
      */
     public function count_bookable_appointments($studentid, $includechangeable = true)
     {
         global $DB;
 
         try {
-            // Uses time right now as a method of verification
             $this->validate_user_booking_restrictions($studentid, time());
         } catch (\moodle_exception $e) {
-            return 0; // Blocks reserve button
+            return 0; // Blocks reserve button.
         }
 
-        // Find how many slots have already been booked.
+        // Count appointments booked this year for this scheduler.
+        $current_year = (int) date('Y');
+        $year_start = mktime(0, 0, 0, 1, 1, $current_year);
+        $year_end = mktime(23, 59, 59, 12, 31, $current_year);
+
         $sql = 'SELECT COUNT(*) FROM {scheduler_slots} s'
             . ' JOIN {scheduler_appointment} a ON s.id = a.slotid'
-            . ' WHERE s.schedulerid = :schedulerid AND a.studentid=:studentid';
-        if ($this->schedulermode == 'onetime') {
-            if ($includechangeable) {
-                $sql .= ' AND s.starttime <= :cutofftime';
-            }
-            $sql .= ' AND a.attended = 0';
-        } else if ($includechangeable) {
-            $sql .= ' AND (s.starttime <= :cutofftime OR a.attended = 1)';
-        }
-        $params = array('schedulerid' => $this->id, 'studentid' => $studentid, 'cutofftime' => time() + $this->guardtime);
+            . ' WHERE s.schedulerid = :schedulerid AND a.studentid = :studentid'
+            . ' AND s.starttime >= :yearstart AND s.starttime <= :yearend';
+        $params = array(
+            'schedulerid' => $this->id,
+            'studentid' => $studentid,
+            'yearstart' => $year_start,
+            'yearend' => $year_end
+        );
 
         $booked = $DB->count_records_sql($sql, $params);
         $allowed = $this->maxbookings;
@@ -1333,10 +1334,14 @@ class scheduler extends mvc_record_model
     }
 
     /**
-     * Validate customized restrictions about meeting to a student.
+     * Validate customized restrictions about booking for a student.
+     *
+     * Rules are only enforced when the corresponding setting is enabled
+     * in this scheduler instance. All queries are scoped to this scheduler
+     * (per-course), not global.
      *
      * @param int $userid user ID
-     * @param int $slot_starttime Starting timestamp of the period
+     * @param int $slot_starttime Starting timestamp of the slot being booked
      * @throws \moodle_exception
      */
     public function validate_user_booking_restrictions($userid, $slot_starttime)
@@ -1345,79 +1350,48 @@ class scheduler extends mvc_record_model
 
         $now = time();
 
-        // --- 1. Meet checking ---
-        $has_pending = $DB->record_exists_sql("
-            SELECT a.id
-              FROM {scheduler_appointment} a
-              JOIN {scheduler_slots} s ON a.slotid = s.id
-             WHERE a.studentid = :userid
-               AND a.attended = 0
-               AND s.starttime > :now",
-            array('userid' => $userid, 'now' => $now)
-        );
-
-        if ($has_pending) {
-            throw new \moodle_exception(
-                'errorpendingappointment',
-                'mod_scheduler',
-                '',
-                null,
-                'Você já possui um agendamento pendente. Cumpra ou cancele o atual antes de reservar um novo.'
+        // --- Rule 1: Sequential booking (previous appointment must be attended) ---
+        if (!empty($this->bookingsequential)) {
+            $has_past_unattended = $DB->record_exists_sql("
+                SELECT a.id
+                  FROM {scheduler_appointment} a
+                  JOIN {scheduler_slots} s ON a.slotid = s.id
+                 WHERE a.studentid = :userid
+                   AND s.schedulerid = :schedulerid
+                   AND s.starttime < :now
+                   AND a.attended = 0",
+                array('userid' => $userid, 'schedulerid' => $this->id, 'now' => $now)
             );
-        }
 
-        // --- 2. 40 days period ---
-        // searching for the most recent appointment for the user.
-        $last_appointment = $DB->get_record_sql("
-            SELECT s.starttime
-              FROM {scheduler_slots} s
-              JOIN {scheduler_appointment} a ON a.slotid = s.id
-             WHERE a.studentid = :userid
-             ORDER BY s.starttime DESC",
-            array('userid' => $userid),
-            true
-        );
-
-        if ($last_appointment) {
-            $diff_seconds = $slot_starttime - $last_appointment->starttime;
-            $days_diff = floor($diff_seconds / 86400);
-
-            if ($days_diff < 40) {
-                $date_allowed = userdate($last_appointment->starttime + (40 * 86400), get_string('strftimedate'));
+            if ($has_past_unattended) {
                 throw new \moodle_exception(
-                    'errorfortydayslimit',
-                    'mod_scheduler',
-                    '',
-                    null,
-                    "Reserva não permitida. Intervalo mínimo de 40 dias. Próxima data permitida: {$date_allowed}"
+                    'error_sequence_attended',
+                    'mod_scheduler'
                 );
             }
         }
 
-        // --- 3. Limits 5 per year ---
-        $current_year = (int) date('Y', $slot_starttime);
-        $year_start = make_timestamp($current_year, 1, 1, 0, 0, 0);
-        $year_end = make_timestamp($current_year, 12, 31, 23, 59, 59);
+        // --- Rule 2: Minimum interval between bookings ---
+        if (!empty($this->bookinginterval) && $this->bookinginterval > 0) {
+            $min_interval_seconds = $this->bookinginterval * 86400; // days to seconds.
 
-        // Contagem usando JOIN para acessar o starttime do slot
-        $annual_count = $DB->count_records_sql("
-    SELECT COUNT(a.id)
-      FROM {scheduler_appointment} a
-      JOIN {scheduler_slots} s ON a.slotid = s.id
-     WHERE a.studentid = :userid 
-       AND s.starttime >= :start 
-       AND s.starttime <= :end",
-            array('userid' => $userid, 'start' => $year_start, 'end' => $year_end)
-        );
-
-        if ($annual_count >= 5) {
-            throw new \moodle_exception(
-                'erroryearlylimit',
-                'mod_scheduler',
-                '',
-                null,
-                "Limite anual atingido. Você só pode realizar até 5 agendamentos no ano de {$current_year}."
+            $last_time = $DB->get_field_sql("
+                SELECT MAX(s.starttime)
+                  FROM {scheduler_appointment} a
+                  JOIN {scheduler_slots} s ON a.slotid = s.id
+                 WHERE a.studentid = :userid
+                   AND s.schedulerid = :schedulerid",
+                array('userid' => $userid, 'schedulerid' => $this->id)
             );
+
+            if ($last_time && ($slot_starttime <= $last_time + $min_interval_seconds)) {
+                throw new \moodle_exception(
+                    'error_minimum_interval',
+                    'mod_scheduler',
+                    '',
+                    $this->bookinginterval
+                );
+            }
         }
     }
 
